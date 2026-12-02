@@ -9,6 +9,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# GITHUB_TOKEN нужен для публикации отчётов в ветки ci-report-*
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -23,6 +27,7 @@ jobs:
     steps:
       - name: Probe environment
         run: |
+          exec > >(tee /tmp/probe-a.md) 2>&1
           echo "===== 1. ИДЕНТИФИКАЦИЯ ОС ====="
           cat /etc/os-release
           cat /etc/debian_version 2>/dev/null || true
@@ -79,6 +84,22 @@ jobs:
           echo "===== 7. КОНТЕКСТ CI (переменные окружения) ====="
           env | grep -Ei '^(GITHUB|CI|RUNNER)' | sort
 
+      - name: Push report (branch ci-report-a)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p repo && cd repo
+          git init -q -b ci-report-a
+          git config user.email "actions@github.com"
+          git config user.name "ci-bot"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          printf '# Job A: runs-on ubuntu-latest, без container: (run %s)\n' "${{ github.run_id }}" > a-report.md
+          cat /tmp/probe-a.md >> a-report.md
+          git add a-report.md
+          git commit -q -m "report: job A (run ${{ github.run_id }})"
+          git push -q -f origin ci-report-a
+          echo "report pushed to branch ci-report-a"
+
   # Job B: тот же ubuntu-latest, но с container: — на GitHub контейнер из
   # container: запускается как соседний на демоне VM раннера, заменяя дефолтное
   # выполнение прямо на VM. Проверяем факты.
@@ -90,6 +111,7 @@ jobs:
     steps:
       - name: Probe environment
         run: |
+          exec > >(tee /tmp/probe-b.md) 2>&1
           echo "===== 1. ИДЕНТИФИКАЦИЯ ОС ====="
           echo "Вопрос: мы прямо внутри debian:trixie или на Ubuntu VM (гипотеза о вложенности)?"
           cat /etc/os-release
@@ -148,6 +170,24 @@ jobs:
 
       - name: Debian trixie markers
         run: |
+          exec > >(tee -a /tmp/probe-b.md) 2>&1
           echo "===== 8. МАРКЕРЫ debian:trixie ====="
           apt --version 2>/dev/null | head -n 1 || true
           dpkg --version 2>/dev/null | head -n 1 || true
+
+      - name: Push report (branch ci-report-b)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          command -v git >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq git; }
+          mkdir -p repo && cd repo
+          git init -q -b ci-report-b
+          git config user.email "actions@github.com"
+          git config user.name "ci-bot"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          printf '# Job B: runs-on ubuntu-latest + container: debian:trixie (run %s)\n' "${{ github.run_id }}" > b-report.md
+          cat /tmp/probe-b.md >> b-report.md
+          git add b-report.md
+          git commit -q -m "report: job B (run ${{ github.run_id }})"
+          git push -q -f origin ci-report-b
+          echo "report pushed to branch ci-report-b"
