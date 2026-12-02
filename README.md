@@ -200,3 +200,40 @@ Docker Hub, т.к. реестр `dev.incomsystem.ru` недоступен из �
 **Итог по обеим платформам:** `container:` — отдельный контейнер уровня job'а
 (в Gitea он заменяет дефолтный контейнер метки, в GitHub — выполнение на VM),
 а не вложенный. Утверждение коллеги верно в обоих случаях.
+
+## Железный признак: контейнер запущен демоном именно этого хоста
+
+Шаг «Self-see through docker.sock» (раздел 9 в логах): ID своего контейнера
+берём из собственного `/proc/self/mountinfo` и спрашиваем у демона через
+проброшенный сокет `GET /containers/json`.
+
+**Gitea (run #53097, Job B):**
+```
+мой container ID (из mountinfo): a3e59a24ec42c471...
+GET /containers/json -> [{"Id":"a3e59a24ec42c471...","Image":"dev.incomsystem.ru:3000/plc/cross-toolchains:trixie",
+                          "Command":"sleep 7200","State":"running","NetworkMode":"...-probe-ubuntu-latest-with-container-network"}]
+-> ДЕМОН ЗА СОКЕТОМ ЗНАЕТ НАШ КОНТЕЙНЕР
+GET /info -> KernelVersion: 5.15.0-204-generic, OperatingSystem: Ubuntu 22.04.5 LTS, Name: dev.incomsystem.ru:3000
+```
+
+**GitHub (Job B, debian:trixie):**
+```
+мой container ID (из mountinfo): b9a8fa635d994492...
+GET /containers/json -> [{"Id":"b9a8fa635d994492...","Image":"debian:trixie",
+                          "Command":"tail -f /dev/null","State":"running","NetworkMode":"github_network_..."}]
+-> ДЕМОН ЗА СОКЕТОМ ЗНАЕТ НАШ КОНТЕЙНЕР
+GET /info -> KernelVersion: 7.0.0-1020-azure, OperatingSystem: Ubuntu 26.04.1 LTS,
+            DockerRootDir: /var/lib/docker, Name: runnervm3lb7s
+```
+
+Цепочка доказательства: демон за сокетом знает наш контейнер (значит, он нас
+создал) → его `KernelVersion`/`OperatingSystem` совпадают с тем, что мы видим
+через `uname` и `/etc/os-release` → `DockerRootDir` и имена bind-источников в
+нашем `mountinfo` (`/var/lib/docker`, `/var/lib/containerd`, устройство
+`/dev/root`) указывают на локальный диск этого же хоста. Удалённый демон не
+смог бы ни знать наш ID, ни держать нашу rootfs на своём диске.
+
+Нюанс: job'ы A и B на GitHub — разные одноразовые VM, поэтому доказывается
+не «тот же инстанс VM, что в Job A», а строго то, что нужно: контейнер из
+`container:` работает на docker-демоне **той VM, на которой выполняется сам
+job** — того же класса машин (`runnervm*`, ядро azure), что и VM из Job A.
