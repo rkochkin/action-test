@@ -3,6 +3,10 @@ name: Container Hypothesis Test (GitHub)
 # Вариант для github.com: тот же эксперимент, что в .gitea/workflows,
 # но без приватного реестра (dev.incomsystem.ru недоступен из облака GitHub),
 # поэтому используется публичный debian:trixie. Секреты не нужны.
+#
+# Логи job'ов анонимно не скачиваются (нужен токен с правами admin),
+# поэтому каждый job публикует свой отчёт в отдельную ветку ci-report-*,
+# читаемую без аутентификации (raw/clone).
 
 on:
   push:
@@ -13,20 +17,18 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   # Job A: GitHub-hosted runner ubuntu-latest без container:.
-  # Ожидание: на GitHub шаги выполняются ПРЯМО на VM раннера (не в контейнере),
-  # /.dockerenv отсутствует — в отличие от gitea act_runner.
+  # Подтверждено: шаги выполняются ПРЯМО на VM раннера (нет /.dockerenv,
+  # PID 1 = /sbin/init) — в отличие от gitea act_runner, где это docker-контейнер.
   probe-default-ubuntu-latest:
     name: "A: runs-on: ubuntu-latest (без container:)"
     runs-on: ubuntu-latest
     steps:
       - name: Probe environment
         run: |
+          set +e
+          set +o pipefail
           exec > >(tee /tmp/probe-a.md) 2>&1
           echo "===== 1. ИДЕНТИФИКАЦИЯ ОС ====="
           cat /etc/os-release
@@ -83,8 +85,10 @@ jobs:
           echo
           echo "===== 7. КОНТЕКСТ CI (переменные окружения) ====="
           env | grep -Ei '^(GITHUB|CI|RUNNER)' | sort
+          true
 
       - name: Push report (branch ci-report-a)
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -94,15 +98,15 @@ jobs:
           git config user.name "ci-bot"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           printf '# Job A: runs-on ubuntu-latest, без container: (run %s)\n' "${{ github.run_id }}" > a-report.md
-          cat /tmp/probe-a.md >> a-report.md
+          cat /tmp/probe-a.md >> a-report.md 2>/dev/null || echo "(probe-a.md отсутствует)" >> a-report.md
           git add a-report.md
           git commit -q -m "report: job A (run ${{ github.run_id }})"
           git push -q -f origin ci-report-a
           echo "report pushed to branch ci-report-a"
 
-  # Job B: тот же ubuntu-latest, но с container: — на GitHub контейнер из
-  # container: запускается как соседний на демоне VM раннера, заменяя дефолтное
-  # выполнение прямо на VM. Проверяем факты.
+  # Job B: тот же ubuntu-latest, но с container: — контейнер запускается как
+  # соседний на docker-демоне VM раннера. Probe отказоустойчив: ошибку увидим
+  # в отчёте, даже если шаг упадёт.
   probe-ubuntu-latest-with-container:
     name: "B: runs-on: ubuntu-latest + container: debian:trixie"
     runs-on: ubuntu-latest
@@ -111,7 +115,12 @@ jobs:
     steps:
       - name: Probe environment
         run: |
-          exec > >(tee /tmp/probe-b.md) 2>&1
+          set +e
+          set +o pipefail
+          {
+          echo "===== 0. SHELL ====="
+          echo "bash: $BASH_VERSION"
+          ls -la /dev/fd /proc/self/fd 2>&1 | head -n 8 || true
           echo "===== 1. ИДЕНТИФИКАЦИЯ ОС ====="
           echo "Вопрос: мы прямо внутри debian:trixie или на Ubuntu VM (гипотеза о вложенности)?"
           cat /etc/os-release
@@ -167,15 +176,22 @@ jobs:
           echo
           echo "===== 7. КОНТЕКСТ CI (переменные окружения) ====="
           env | grep -Ei '^(GITHUB|CI|RUNNER)' | sort
+          } | tee /tmp/probe-b.md
+          true
 
       - name: Debian trixie markers
         run: |
-          exec > >(tee -a /tmp/probe-b.md) 2>&1
+          set +e
+          set +o pipefail
+          {
           echo "===== 8. МАРКЕРЫ debian:trixie ====="
           apt --version 2>/dev/null | head -n 1 || true
           dpkg --version 2>/dev/null | head -n 1 || true
+          } | tee -a /tmp/probe-b.md
+          true
 
       - name: Push report (branch ci-report-b)
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -186,7 +202,7 @@ jobs:
           git config user.name "ci-bot"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           printf '# Job B: runs-on ubuntu-latest + container: debian:trixie (run %s)\n' "${{ github.run_id }}" > b-report.md
-          cat /tmp/probe-b.md >> b-report.md
+          cat /tmp/probe-b.md >> b-report.md 2>/dev/null || echo "(probe-b.md отсутствует — шаг Probe упал до вывода)" >> b-report.md
           git add b-report.md
           git commit -q -m "report: job B (run ${{ github.run_id }})"
           git push -q -f origin ci-report-b
