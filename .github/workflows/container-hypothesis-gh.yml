@@ -151,7 +151,7 @@ jobs:
 
           echo
           echo "===== 5. DOCKER ВНУТРИ? ====="
-          echo "GitHub-hosted runners обычно НЕ пробрасывают docker.sock в job-контейнер."
+          echo "Проверяем: GitHub монтирует docker.sock демона VM в job-контейнер,"
           if command -v docker >/dev/null 2>&1; then
             echo "-> docker CLI найден: $(command -v docker)"
             docker version 2>&1 | head -n 10 || true

@@ -154,3 +154,49 @@ ubuntu-26.04, docker-on-ubuntu-22.04`.
 - Доступ к docker из шагов есть на этом раннере (проброс
   `/var/run/docker.sock`), но все контейнеры через него — дети демона
   **хоста**, т.е. соседи job-контейнера, а не вложенные в него.
+
+## Тот же эксперимент на GitHub Actions (rkochkin/action-test)
+
+Аналогичный workflow (`.github/workflows/container-hypothesis-gh.yml`,
+этот файл есть только в GitHub-репозитории; образ `debian:trixie` из
+Docker Hub, т.к. реестр `dev.incomsystem.ru` недоступен из облака GitHub)
+выполнен на GitHub-hosted раннерах
+(`ubuntu-latest` = одноразовая VM: Ubuntu 26.04.1, ядро azure).
+Логи job'ов GitHub анонимно не отдаёт (нужен токен), поэтому workflow
+публикует отчёты в ветки `ci-report-a` / `ci-report-b`.
+
+### Факты GitHub
+
+- **Job A (без `container:`): шаги выполняются прямо на VM раннера** —
+  это главное отличие от gitea act_runner:
+  - `/.dockerenv` **отсутствует**, `cgroup: 0::/init.scope`;
+  - PID 1 = `/sbin/init` (systemd), видны kthreads ядра;
+  - hostname `runnervm*`, пользователь `runner` (uid 1001, в группе docker);
+  - docker-демон — самой VM (Client и Server 29.4.2 локально).
+- **Job B (`container: debian:trixie`): раннер запускает один контейнер на
+  docker-демоне VM, шаги — прямо в нём:**
+  - внутри Debian 13.8 (не Ubuntu), `/.dockerenv` есть;
+  - hostname `d146c17eacd1` = ID контейнера (совпадает с mountinfo);
+  - PID 1 = `tail -f /dev/null`, пользователь root;
+  - overlay rootfs — containerd snapshotter той же VM
+    (`/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/...`);
+  - `/run/docker.sock` смонтирован в контейнер (сокет демона VM) — как и на
+    нашем gitea-раннере, но CLI docker в образе нет; контейнеры снова соседи.
+- Нюанс отладки: в container-job шаги по умолчанию исполняются под `sh`
+  (BASH_VERSION пуста), поэтому конструкция `exec > >(tee ...)` падала;
+  рабочая форма — `{ ... } | tee`.
+
+### Сравнение платформ
+
+| | Gitea (act_runner `docker-build`) | GitHub (hosted) |
+|---|---|---|
+| job без `container:` | docker-контейнер `gitea/runner-images:ubuntu-latest` | прямо на VM раннера |
+| job с `container:` | один job-контейнер из указанного образа на демоне хоста | один job-контейнер из указанного образа на демоне VM |
+| PID 1 в job с `container:` | `sleep 7200` | `tail -f /dev/null` |
+| вложенность ubuntu → docker → container | нет | нет |
+| `container:` замещает дефолтное окружение | да | да |
+| docker.sock в job-контейнере | да (настройка раннера) | да (сокет демона VM) |
+
+**Итог по обеим платформам:** `container:` — отдельный контейнер уровня job'а
+(в Gitea он заменяет дефолтный контейнер метки, в GitHub — выполнение на VM),
+а не вложенный. Утверждение коллеги верно в обоих случаях.
