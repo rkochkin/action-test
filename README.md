@@ -67,8 +67,12 @@ Workflow: `.gitea/workflows/container-hypothesis.yml`
 
 Job A — success: http://dev.incomsystem.ru:3000/RomanKochkin/ci-test/actions/runs/53070
 Job B — failure: секреты `CI_USER`/`CI_TOKEN` не заданы в репозитории
-(`failed to interpolate container.credentials.username`). После добавления
-секретов job нужно перезапустить.
+(`failed to interpolate container.credentials.username`).
+
+### Run #53075 (после добавления секретов)
+
+Job A — success, Job B — success:
+http://dev.incomsystem.ru:3000/RomanKochkin/ci-test/actions/runs/53075
 
 ### Job A — факты
 
@@ -103,12 +107,50 @@ ubuntu-26.04, docker-on-ubuntu-22.04`.
 4. Пользователь — `root`; на каждый job создаётся своя docker-сеть
    `...-probe-default-ubuntu-latest-network`.
 
-### Job B — факты
+### Job B — факты (run #53075)
 
-Ожидание после добавления секретов: если утверждение коллеги верно, то
-`/etc/os-release` внутри job'а покажет **Debian trixie** (сам образ из
-`container:`), `uname -n` — новый случайный ID контейнера, а маркеры образа
-(`/opt/toolchains`, `verify-toolchains.sh`, кросс-компиляторы) будут на месте.
-Это будет означать, что `container:` просто **заменяет** дефолтный образ
-job-контейнера (`gitea/runner-images:ubuntu-latest`), и никакой вложенности
-«ubuntu → docker → container» нет.
+Окружение: тот же раннер `docker-build`, хост Ubuntu 22.04.5.
+
+1. **Раннер создал РОВНО ОДИН контейнер — сразу из образа `container:`**
+   (без промежуточного ubuntu и без «докера внутри»):
+   ```
+   ::group::Starting job container
+   image: dev.incomsystem.ru:3000/plc/cross-toolchains:trixie
+   docker pull ... username=*** forcePull=true
+   docker create ... entrypoint=["sleep" "7200"]
+   docker run ...
+   ```
+2. **Шаги выполняются прямо в этом образе — ОС Debian, не Ubuntu:**
+   ```
+   PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+   13.8
+   ```
+3. **Это соседний (sibling) контейнер, а не тот же самый:**
+   hostname `06bb12c1f67f` — свой ID (у Job A был `c3f127e50016`),
+   `/proc/self/mountinfo` указывает на `/var/lib/docker/...` того же
+   хостового демона; workspace — тот же механизм docker-томов.
+4. **Docker-демона внутри нет:** docker CLI в PATH отсутствует
+   (`/var/run/docker.sock` проброшен раннером — это сокет демона хоста,
+   через него шаги могут запускать контейнеры-соседи, как в `shell-ubuntu`
+   job'ах с `docker build`).
+5. **Идентичность образа подтверждена:** `/usr/local/bin/verify-toolchains.sh`
+   на месте, `/opt/toolchains` с cmake/env для всех таргетов, смоук-тест:
+   `PASS=9 FAIL=0` (stretch/bullseye/trixie armhf+arm64+amd64, QNX neutrino
+   armhf/arm64, node v24.23.0).
+
+## Итоговый вывод
+
+**Гипотеза опровергнута.** Вложенности «ubuntu-latest-контейнер → docker →
+контейнер из `container:`» нет. Подтверждено утверждение коллеги:
+
+- `runs-on` — это лишь метка выбора раннера (фактический хост — Ubuntu
+  22.04.5, act_runner `docker-build`).
+- Для каждого job'а раннер создаёт **один** job-контейнер на docker-демоне
+  хоста: из образа по умолчанию метки (`gitea/runner-images:ubuntu-latest`),
+  либо — если задан `container:` — **вместо** него из указанного образа.
+- Контейнеры Job A и Job B — соседи (разные ID, один демон), а не матрёшка.
+- `forcePull=true` в логе: образ пересматривается из реестра на каждый job,
+  поэтому для приватных образов `container.credentials` (секреты) обязательны.
+- Доступ к docker из шагов есть на этом раннере (проброс
+  `/var/run/docker.sock`), но все контейнеры через него — дети демона
+  **хоста**, т.е. соседи job-контейнера, а не вложенные в него.
