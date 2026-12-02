@@ -1,0 +1,153 @@
+name: Container Hypothesis Test (GitHub)
+
+# Вариант для github.com: тот же эксперимент, что в .gitea/workflows,
+# но без приватного реестра (dev.incomsystem.ru недоступен из облака GitHub),
+# поэтому используется публичный debian:trixie. Секреты не нужны.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Job A: GitHub-hosted runner ubuntu-latest без container:.
+  # Ожидание: на GitHub шаги выполняются ПРЯМО на VM раннера (не в контейнере),
+  # /.dockerenv отсутствует — в отличие от gitea act_runner.
+  probe-default-ubuntu-latest:
+    name: "A: runs-on: ubuntu-latest (без container:)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe environment
+        run: |
+          echo "===== 1. ИДЕНТИФИКАЦИЯ ОС ====="
+          cat /etc/os-release
+          cat /etc/debian_version 2>/dev/null || true
+          uname -a
+
+          echo
+          echo "===== 2. МЫ ВНУТРИ КОНТЕЙНЕРА? ====="
+          if [ -e /.dockerenv ]; then
+            echo "-> ЕСТЬ /.dockerenv: это docker-контейнер"
+            ls -la /.dockerenv
+          else
+            echo "-> НЕТ /.dockerenv — похоже, это сама VM раннера"
+          fi
+          echo "-- cgroup --"
+          cat /proc/1/cgroup
+          echo "-- mountinfo (docker/overlay) --"
+          grep -E 'docker|overlay|containerd' /proc/self/mountinfo | head -n 5 || echo "-> нет упоминаний docker/overlay"
+
+          echo
+          echo "===== 3. PID 1 В ЭТОМ ОКРУЖЕНИИ ====="
+          echo -n "cmdline: "; tr '\0' ' ' </proc/1/cmdline; echo
+          ps aux | head -n 10 || true
+
+          echo
+          echo "===== 4. HOSTNAME ====="
+          uname -n
+          cat /etc/hostname 2>/dev/null || true
+
+          echo
+          echo "===== 5. DOCKER ВНУТРИ? ====="
+          if command -v docker >/dev/null 2>&1; then
+            echo "-> docker CLI найден: $(command -v docker)"
+            docker version 2>&1 | head -n 15 || true
+            docker ps 2>&1 | head -n 5 || true
+          else
+            echo "-> docker CLI отсутствует в PATH"
+          fi
+          if [ -e /var/run/docker.sock ]; then
+            echo "-> ЕСТЬ /var/run/docker.sock"
+            ls -la /var/run/docker.sock
+          else
+            echo "-> НЕТ /var/run/docker.sock"
+          fi
+
+          echo
+          echo "===== 6. ПОЛЬЗОВАТЕЛЬ И ИНСТРУМЕНТЫ ====="
+          id
+          pwd
+          for t in git curl jq python3 ps bash; do
+            if command -v "$t" >/dev/null 2>&1; then echo "$t: $(command -v $t)"; else echo "$t: НЕТ"; fi
+          done
+
+          echo
+          echo "===== 7. КОНТЕКСТ CI (переменные окружения) ====="
+          env | grep -Ei '^(GITHUB|CI|RUNNER)' | sort
+
+  # Job B: тот же ubuntu-latest, но с container: — на GitHub контейнер из
+  # container: запускается как соседний на демоне VM раннера, заменяя дефолтное
+  # выполнение прямо на VM. Проверяем факты.
+  probe-ubuntu-latest-with-container:
+    name: "B: runs-on: ubuntu-latest + container: debian:trixie"
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    steps:
+      - name: Probe environment
+        run: |
+          echo "===== 1. ИДЕНТИФИКАЦИЯ ОС ====="
+          echo "Вопрос: мы прямо внутри debian:trixie или на Ubuntu VM (гипотеза о вложенности)?"
+          cat /etc/os-release
+          cat /etc/debian_version 2>/dev/null || true
+          uname -a
+
+          echo
+          echo "===== 2. МЫ ВНУТРИ КОНТЕЙНЕРА? ====="
+          if [ -e /.dockerenv ]; then
+            echo "-> ЕСТЬ /.dockerenv: это docker-контейнер"
+            ls -la /.dockerenv
+          else
+            echo "-> НЕТ /.dockerenv"
+          fi
+          echo "-- cgroup --"
+          cat /proc/1/cgroup
+          echo "-- mountinfo (docker/overlay) --"
+          grep -E 'docker|overlay|containerd' /proc/self/mountinfo | head -n 5 || echo "-> нет упоминаний docker/overlay"
+
+          echo
+          echo "===== 3. PID 1 В ЭТОМ ОКРУЖЕНИИ ====="
+          echo -n "cmdline: "; tr '\0' ' ' </proc/1/cmdline; echo
+
+          echo
+          echo "===== 4. HOSTNAME (у docker это короткий ID контейнера) ====="
+          uname -n
+          cat /etc/hostname 2>/dev/null || true
+
+          echo
+          echo "===== 5. DOCKER ВНУТРИ? ====="
+          echo "GitHub-hosted runners обычно НЕ пробрасывают docker.sock в job-контейнер."
+          if command -v docker >/dev/null 2>&1; then
+            echo "-> docker CLI найден: $(command -v docker)"
+            docker version 2>&1 | head -n 10 || true
+          else
+            echo "-> docker CLI отсутствует в PATH"
+          fi
+          if [ -e /var/run/docker.sock ]; then
+            echo "-> ЕСТЬ /var/run/docker.sock"
+            ls -la /var/run/docker.sock
+          else
+            echo "-> НЕТ /var/run/docker.sock"
+          fi
+
+          echo
+          echo "===== 6. ПОЛЬЗОВАТЕЛЬ И ИНСТРУМЕНТЫ ====="
+          id
+          pwd
+          for t in git curl jq python3 ps bash; do
+            if command -v "$t" >/dev/null 2>&1; then echo "$t: $(command -v $t)"; else echo "$t: НЕТ"; fi
+          done
+
+          echo
+          echo "===== 7. КОНТЕКСТ CI (переменные окружения) ====="
+          env | grep -Ei '^(GITHUB|CI|RUNNER)' | sort
+
+      - name: Debian trixie markers
+        run: |
+          echo "===== 8. МАРКЕРЫ debian:trixie ====="
+          apt --version 2>/dev/null | head -n 1 || true
+          dpkg --version 2>/dev/null | head -n 1 || true
