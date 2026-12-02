@@ -190,6 +190,32 @@ jobs:
           } | tee -a /tmp/probe-b.md
           true
 
+      # Железный признак: демон за проброшенным сокетом знает НАШ контейнер
+      # (ID берём из собственного mountinfo) -> он нас создал и локален.
+      - name: Self-see through docker.sock
+        run: |
+          set +e
+          set +o pipefail
+          {
+          echo "===== 9. ЖЕЛЕЗНЫЙ ПРИЗНАК: демон за сокетом создал НАС ====="
+          command -v curl >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq curl; }
+          MY_ID=$(grep -o 'containers/[0-9a-f]\{64\}' /proc/self/mountinfo | head -n1 | cut -d/ -f2)
+          echo "мой container ID (из mountinfo): $MY_ID"
+          echo "-- GET /containers/json через /var/run/docker.sock --"
+          RESP=$(curl -s --unix-socket /var/run/docker.sock http://docker/containers/json)
+          echo "$RESP" | head -c 1500; echo
+          if echo "$RESP" | grep -q "$MY_ID"; then
+            echo "-> ДЕМОН ЗА СОКЕТОМ ЗНАЕТ НАШ КОНТЕЙНЕР ($MY_ID)"
+            echo "   значит, сокет — от демона, который нас создал;"
+            echo "   а mountinfo показывает, что наша rootfs лежит на его локальном диске (/dev/root, /var/lib/containerd)"
+          else
+            echo "-> наш контейнер НЕ найден у демона за сокетом"
+          fi
+          echo "-- GET /info (свойства демона) --"
+          curl -s --unix-socket /var/run/docker.sock http://docker/info | grep -oE '"(OperatingSystem|DockerRootDir|KernelVersion|Name)":"[^"]*"' | head -n 8
+          } | tee -a /tmp/probe-b.md
+          true
+
       - name: Push report (branch ci-report-b)
         if: always()
         env:
