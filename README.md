@@ -61,8 +61,54 @@ Workflow: `.gitea/workflows/container-hypothesis.yml`
 
 Без них Job B упадёт на этапе pull образа (Job A от секретов не зависит).
 
-## Вывод (заполняется по результатам прогона)
+## Результаты
 
-- [ ] Job A: …
-- [ ] Job B: …
-- [ ] Итог: …
+### Run #53070 (push от 2026-12-02)
+
+Job A — success: http://dev.incomsystem.ru:3000/RomanKochkin/ci-test/actions/runs/53070
+Job B — failure: секреты `CI_USER`/`CI_TOKEN` не заданы в репозитории
+(`failed to interpolate container.credentials.username`). После добавления
+секретов job нужно перезапустить.
+
+### Job A — факты
+
+Окружение: act_runner `docker-build` v5.2.2, хост раннера Ubuntu 22.04.5 LTS,
+метки раннера: `shell-ubuntu, ubuntu-latest, ubuntu-22.04, ubuntu-24.04,
+ubuntu-26.04, docker-on-ubuntu-22.04`.
+
+Ключевые строки лога:
+
+1. **`runs-on: ubuntu-latest` — это уже контейнер.** Раннер сам создаёт
+   job-контейнер из образа по умолчанию для метки:
+   ```
+   ::group::Starting job container
+   image: gitea/runner-images:ubuntu-latest
+   docker pull image=gitea/runner-images:ubuntu-latest ... forcePull=true
+   docker create ... entrypoint=["sleep" "7200"]
+   docker run ...
+   ```
+   внутри: `PRETTY_NAME="Ubuntu 26.04.1 LTS"`, PID 1 = `sleep 7200`.
+2. **Шаги выполняются внутри docker-контейнера, а не на хосте:**
+   `/.dockerenv` существует; hostname = `c3f127e50016` (короткий ID контейнера);
+   mountinfo: overlayfs с `lowerdir=/var/lib/docker/overlay2/...` **хостового**
+   демона; workspace — docker-том
+   `GITEA-ACTIONS-TASK-.../_data`, смонтированный в `/workspace/RomanKochkin/ci-test`.
+3. **Docker-сокет хоста проброшен в job-контейнер** (настройка раннера):
+   ```
+   -> docker CLI найден: /usr/bin/docker  (v29.10.1)
+   -> ЕСТЬ /var/run/docker.sock
+   ```
+   Поэтому из шагов можно управлять docker'ом — но это контейнеры-**соседи**
+   на демоне хоста, не вложенные.
+4. Пользователь — `root`; на каждый job создаётся своя docker-сеть
+   `...-probe-default-ubuntu-latest-network`.
+
+### Job B — факты
+
+Ожидание после добавления секретов: если утверждение коллеги верно, то
+`/etc/os-release` внутри job'а покажет **Debian trixie** (сам образ из
+`container:`), `uname -n` — новый случайный ID контейнера, а маркеры образа
+(`/opt/toolchains`, `verify-toolchains.sh`, кросс-компиляторы) будут на месте.
+Это будет означать, что `container:` просто **заменяет** дефолтный образ
+job-контейнера (`gitea/runner-images:ubuntu-latest`), и никакой вложенности
+«ubuntu → docker → container» нет.
